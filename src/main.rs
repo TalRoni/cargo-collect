@@ -86,6 +86,7 @@ async fn download_crate(
     {
         let mut f = OpenOptions::new()
             .create(true)
+            .truncate(true)
             .write(true)
             .open(&part_path)?;
         let status = http_res.status();
@@ -94,7 +95,7 @@ async fn download_crate(
             let text = http_res.text().await?;
             std::fs::write(
                 forbidden_path,
-                format!("Server returned {}: {}", status, &text),
+                format!("Server returned {}: {}", status, text),
             )?;
             return Err(anyhow!(
                 "Crate not found: {}, {}, {}",
@@ -117,7 +118,7 @@ async fn download_crate(
         Ok(())
     } else {
         let badsha_path = append_to_path(path, ".badsha256");
-        std::fs::write(badsha_path, &f_hash)?;
+        std::fs::write(badsha_path, f_hash)?;
         Err(anyhow!(
             "Mismatched Hash: expected: {:x?} actual: {:x}",
             hash,
@@ -166,7 +167,7 @@ async fn find_highest_requirement_version(
     let version = versions
         .iter()
         .find(|(v, _)| !v.is_yanked())
-        .or(versions.get(0));
+        .or(versions.first());
 
     if let Some((version, _)) = version {
         let url = version
@@ -183,7 +184,7 @@ async fn find_highest_requirement_version(
             pb.inc(1);
             Ok(version
                 .dependencies()
-                .into_iter()
+                .iter()
                 .map(|dep| (dep.crate_name().to_owned(), dep.requirement().to_owned()))
                 .collect_vec())
         } else {
@@ -233,7 +234,7 @@ async fn download_packages(packages: HashSet<Package>) -> Result<()> {
     let user_agent = HeaderValue::from_str(&format!("CargoCollect/{}", env!("CARGO_PKG_VERSION")))?;
     let pb = progress_bar(packages.len());
 
-    let tasks = futures::stream::iter(packages.into_iter())
+    let tasks = futures::stream::iter(packages)
         .map(|pkg| {
             let pb = pb.clone();
             let client = client.clone();
@@ -281,7 +282,7 @@ async fn collect_packages(
     info!("Collect dependencies recursively...");
     while let Some((crate_name, crate_version_req)) = worklist.pop() {
         let deps = find_highest_requirement_version(
-            &index,
+            index,
             &index_config,
             &mut packages,
             output,
@@ -306,11 +307,7 @@ async fn main() -> Result<()> {
 
     // Skip collect subcommand keyword for using with cargo.
     let args = std::env::args().collect_vec();
-    let args = if args
-        .get(1)
-        .and_then(|a| Some(a == "collect"))
-        .unwrap_or(false)
-    {
+    let args = if args.get(1).map(|a| a == "collect").unwrap_or(false) {
         Cli::parse_from(&args[1..])
     } else {
         Cli::parse()
