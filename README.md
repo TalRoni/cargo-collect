@@ -32,6 +32,9 @@ Without `--output`, the files go to a folder named `deps`. To choose the version
 ```bash
 $ cargo collect -n foo -v '^1.0' --output /path/to/output/folder
 ```
+If a crate cannot be downloaded, the other downloads still finish. At the end, the command lists every
+failed crate with the cause and exits with a non-zero code.
+
 For more detailed usage instructions, run `cargo collect --help`.
 
 ## License

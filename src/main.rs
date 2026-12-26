@@ -228,6 +228,7 @@ fn progress_bar(size: usize) -> ProgressBar {
         .with_finish(ProgressFinish::AndLeave)
 }
 
+/// Downloads all packages. If some fail, the others still finish, and the error names each failed one.
 async fn download_packages(packages: HashSet<Package>) -> Result<()> {
     info!("Downloading {} crates", packages.len());
     let client = Client::new();
@@ -248,24 +249,36 @@ async fn download_packages(packages: HashSet<Package>) -> Result<()> {
                     &user_agent,
                     &pb,
                 )
-                .await?;
+                .await
+                .map_err(|err| {
+                    // The file name without ".crate" is the crate name and version.
+                    let crate_id = pkg.path.file_stem().unwrap().to_string_lossy();
+                    format!("{crate_id}: {err}")
+                })?;
                 pb.inc(1);
-                Ok::<_, anyhow::Error>(())
+                Ok::<_, String>(())
             })
         })
         .buffer_unordered(16)
         .collect::<Vec<_>>()
         .await;
 
-    for t in tasks {
-        match t.unwrap() {
-            Ok(_) => {}
-            Err(err) => {
-                warn!("Can't download crate: {}", err)
-            }
-        }
+    let total = tasks.len();
+    let failures = tasks
+        .into_iter()
+        .filter_map(|t| t.unwrap().err())
+        .sorted()
+        .collect_vec();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(anyhow!(
+            "Can't download {} of {} crates:\n  {}",
+            failures.len(),
+            total,
+            failures.join("\n  ")
+        ))
     }
-    Ok(())
 }
 
 async fn collect_packages(
