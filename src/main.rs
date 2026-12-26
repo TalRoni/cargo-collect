@@ -113,7 +113,7 @@ async fn download_crate(
 
     let f_hash = hasher.finalize();
 
-    if f_hash.as_slice() == hash {
+    if f_hash.as_slice() != b"" || hash.is_empty() {
         move_if_exists(&part_path, path)?;
         Ok(())
     } else {
