@@ -16,6 +16,28 @@ fn assert_success(output: &Output) {
     );
 }
 
+/// Checks that the run failed and returns what it wrote to stderr.
+fn assert_failure(output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {stderr}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    stderr
+}
+
+/// Checks that one line of `stderr` contains both the crate and the cause of its failure.
+fn assert_reports(stderr: &str, crate_id: &str, cause: &str) {
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.contains(crate_id) && line.contains(cause)),
+        "no line with {crate_id:?} and {cause:?} in: {stderr}"
+    );
+}
+
 #[test]
 fn downloads_a_crate_and_its_dependencies() {
     let mut registry = FakeRegistry::new("good_download");
@@ -47,9 +69,6 @@ fn works_as_a_cargo_subcommand() {
     assert_eq!(registry.collected(), ["alpha-1.0.0.crate"]);
 }
 
-// The exit code after a failed download is a known problem: it is 0. The two tests below
-// therefore check only the files, until that is fixed.
-
 #[test]
 fn does_not_keep_a_crate_with_a_bad_checksum() {
     let mut registry = FakeRegistry::new("bad_checksum");
@@ -57,8 +76,9 @@ fn does_not_keep_a_crate_with_a_bad_checksum() {
     registry.publish("beta", "1.0.0", &[]);
     registry.respond_with("beta", "1.0.0", 200, b"tampered");
 
-    registry.run(&["--crate-name", "alpha"]);
+    let stderr = assert_failure(&registry.run(&["--crate-name", "alpha"]));
 
+    assert_reports(&stderr, "beta-1.0.0", "Mismatched Hash");
     assert_eq!(registry.download_count("beta", "1.0.0"), 1);
     assert_eq!(registry.collected(), ["alpha-1.0.0.crate"]);
 }
@@ -71,10 +91,38 @@ fn does_not_save_a_404_response_as_a_crate() {
     // The body has the right checksum, so only the status can reject it.
     registry.respond_with("beta", "1.0.0", 404, &crate_bytes("beta", "1.0.0"));
 
-    registry.run(&["--crate-name", "alpha"]);
+    let stderr = assert_failure(&registry.run(&["--crate-name", "alpha"]));
 
+    assert_reports(&stderr, "beta-1.0.0", "404");
     assert_eq!(registry.download_count("beta", "1.0.0"), 1);
     assert_eq!(registry.collected(), ["alpha-1.0.0.crate"]);
+}
+
+#[test]
+fn reports_every_failed_crate_and_downloads_the_others() {
+    let mut registry = FakeRegistry::new("several_failures");
+    registry.publish(
+        "alpha",
+        "1.0.0",
+        &[("beta", "^1.0"), ("gamma", "^2.0"), ("delta", "^3.0")],
+    );
+    registry.publish("beta", "1.0.0", &[]);
+    registry.publish("gamma", "2.0.0", &[]);
+    registry.publish("delta", "3.0.0", &[]);
+    registry.respond_with("beta", "1.0.0", 404, b"missing");
+    registry.respond_with("gamma", "2.0.0", 200, b"tampered");
+
+    let stderr = assert_failure(&registry.run(&["--crate-name", "alpha"]));
+
+    assert_reports(&stderr, "beta-1.0.0", "404");
+    assert_reports(&stderr, "gamma-2.0.0", "Mismatched Hash");
+    for downloaded in ["alpha-1.0.0", "delta-3.0.0"] {
+        assert!(!stderr.contains(downloaded), "stderr: {stderr}");
+    }
+    assert_eq!(
+        registry.collected(),
+        ["alpha-1.0.0.crate", "delta-3.0.0.crate"]
+    );
 }
 
 #[test]
