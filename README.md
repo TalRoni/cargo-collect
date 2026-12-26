@@ -16,12 +16,21 @@ This can be useful for a variety of things, such as:
 ```bash
 $ cargo install cargo-collect
 ```
+crates.io has version 0.1.2. To install the current code from this repository instead, run:
+```bash
+$ cargo install --locked --git https://github.com/TalRoni/cargo-collect
+```
 This shall put the cargo-collect executable in your Cargo binary directory (e.g. ~/.cargo/bin), which hopefully is in your $PATH.
 
 ## Usage
 To download the newest version of foo crate and its dependencies, do this:
 ```bash
-$ cargo collect foo --output /path/to/optput/folder
+$ cargo collect -n foo --output /path/to/output/folder
+```
+Without `--output`, the files go to a folder named `deps`. To choose the version, add a
+[version requirement](https://docs.rs/semver/latest/semver/struct.VersionReq.html):
+```bash
+$ cargo collect -n foo -v '^1.0' --output /path/to/output/folder
 ```
 For more detailed usage instructions, run `cargo collect --help`.
 
