@@ -79,6 +79,7 @@ fn does_not_keep_a_crate_with_a_bad_checksum() {
     let stderr = assert_failure(&registry.run(&["--crate-name", "alpha"]));
 
     assert_reports(&stderr, "beta-1.0.0", "Mismatched Hash");
+    assert_eq!(registry.output_files(".badsha256").len(), 1);
     assert_eq!(registry.download_count("beta", "1.0.0"), 1);
     assert_eq!(registry.collected(), ["alpha-1.0.0.crate"]);
 }
@@ -95,6 +96,87 @@ fn does_not_save_a_404_response_as_a_crate() {
 
     assert_reports(&stderr, "beta-1.0.0", "404");
     assert_eq!(registry.download_count("beta", "1.0.0"), 1);
+    assert_eq!(registry.collected(), ["alpha-1.0.0.crate"]);
+}
+
+#[test]
+fn writes_a_notfound_file_for_403_and_404() {
+    for status in [403, 404] {
+        let mut registry = FakeRegistry::new(&format!("notfound_file_{status}"));
+        registry.publish("alpha", "1.0.0", &[]);
+        registry.respond_with("alpha", "1.0.0", status, b"missing");
+
+        let stderr = assert_failure(&registry.run(&["--crate-name", "alpha"]));
+
+        assert_reports(
+            &stderr,
+            "alpha-1.0.0",
+            &format!("Crate not found: {status}"),
+        );
+        assert_eq!(registry.output_files(".notfound").len(), 1);
+    }
+}
+
+#[test]
+fn reports_the_status_of_any_other_unsuccessful_response() {
+    let mut registry = FakeRegistry::new("other_statuses");
+    let failing = [("beta", 429), ("gamma", 500), ("delta", 206)];
+    registry.publish(
+        "alpha",
+        "1.0.0",
+        &[
+            ("beta", "^1.0"),
+            ("gamma", "^1.0"),
+            ("delta", "^1.0"),
+            ("epsilon", "^1.0"),
+        ],
+    );
+    registry.publish("epsilon", "1.0.0", &[]);
+    for (name, status) in failing {
+        registry.publish(name, "1.0.0", &[]);
+        // The body has the right checksum, so only the status can reject it.
+        registry.respond_with(name, "1.0.0", status, &crate_bytes(name, "1.0.0"));
+    }
+
+    let stderr = assert_failure(&registry.run(&["--crate-name", "alpha"]));
+
+    for (name, status) in failing {
+        assert_reports(
+            &stderr,
+            &format!("{name}-1.0.0"),
+            &format!("HTTP status {status}"),
+        );
+    }
+    assert!(!stderr.contains("Mismatched Hash"), "stderr: {stderr}");
+    assert!(registry.output_files(".badsha256").is_empty());
+    assert_eq!(
+        registry.collected(),
+        ["alpha-1.0.0.crate", "epsilon-1.0.0.crate"]
+    );
+}
+
+#[test]
+fn does_not_report_an_error_body_as_a_bad_checksum() {
+    let mut registry = FakeRegistry::new("error_body");
+    registry.publish("alpha", "1.0.0", &[]);
+    registry.respond_with("alpha", "1.0.0", 500, b"server error");
+
+    let stderr = assert_failure(&registry.run(&["--crate-name", "alpha"]));
+
+    assert_reports(&stderr, "alpha-1.0.0", "HTTP status 500");
+    assert!(!stderr.contains("Mismatched Hash"), "stderr: {stderr}");
+    assert!(registry.output_files(".badsha256").is_empty());
+}
+
+#[test]
+fn follows_a_redirect_to_the_crate_file() {
+    let mut registry = FakeRegistry::new("redirect");
+    registry.publish("alpha", "1.0.0", &[]);
+    registry.respond_with("alpha", "1.0.0", 302, b"/mirror/1.0.0");
+    registry.respond_with("mirror", "1.0.0", 200, &crate_bytes("alpha", "1.0.0"));
+
+    assert_success(&registry.run(&["--crate-name", "alpha"]));
+
     assert_eq!(registry.collected(), ["alpha-1.0.0.crate"]);
 }
 

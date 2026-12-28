@@ -61,9 +61,14 @@ fn respond(mut stream: TcpStream, routes: &Routes, requests: &Mutex<Vec<String>>
         .cloned()
         .unwrap_or((404, b"no such route".to_vec()));
     requests.lock().unwrap().push(path);
+    let location = if (300..400).contains(&status) {
+        format!("Location: {}\r\n", String::from_utf8_lossy(&body))
+    } else {
+        String::new()
+    };
     let _ = write!(
         stream,
-        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} Test\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(&body);
@@ -146,6 +151,7 @@ impl FakeRegistry {
     }
 
     /// Overrides what the server answers for a crate file. The index stays as it is.
+    /// For a 3xx status, `body` is also the target of the redirect.
     pub fn respond_with(&self, name: &str, version: &str, status: u16, body: &[u8]) {
         self.server
             .routes
@@ -167,12 +173,17 @@ impl FakeRegistry {
 
     /// Names of the finished `.crate` files, sorted.
     pub fn collected(&self) -> Vec<String> {
+        self.output_files(".crate")
+    }
+
+    /// Names of the files in the output folder that end with `suffix`, sorted.
+    pub fn output_files(&self, suffix: &str) -> Vec<String> {
         let Ok(entries) = fs::read_dir(self.output_dir()) else {
             return Vec::new();
         };
         let mut names: Vec<String> = entries
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| name.ends_with(".crate"))
+            .filter(|name| name.ends_with(suffix))
             .collect();
         names.sort();
         names
