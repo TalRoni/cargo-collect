@@ -104,6 +104,9 @@ async fn download_crate(
                 text
             ));
         }
+        if status != 200 {
+            return Err(anyhow!("Server returned HTTP status {status}: {url}"));
+        }
 
         while let Some(chunk) = http_res.chunk().await? {
             hasher.update(&chunk);
