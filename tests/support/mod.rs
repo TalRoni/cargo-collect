@@ -11,7 +11,8 @@ use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-type Routes = Arc<Mutex<HashMap<String, (u16, Vec<u8>)>>>;
+/// Status, body and the announced `Content-Length` by path.
+type Routes = Arc<Mutex<HashMap<String, (u16, Vec<u8>, usize)>>>;
 
 /// Serves fixed responses by path and records every request.
 struct Server {
@@ -54,12 +55,13 @@ fn respond(mut stream: TcpStream, routes: &Routes, requests: &Mutex<Vec<String>>
         header.clear();
     }
     let path = request_line.split(' ').nth(1).unwrap_or("").to_owned();
-    let (status, body) = routes
-        .lock()
-        .unwrap()
-        .get(&path)
-        .cloned()
-        .unwrap_or((404, b"no such route".to_vec()));
+    let (status, body, content_length) =
+        routes
+            .lock()
+            .unwrap()
+            .get(&path)
+            .cloned()
+            .unwrap_or((404, Vec::new(), 0));
     requests.lock().unwrap().push(path);
     let location = if (300..400).contains(&status) {
         format!("Location: {}\r\n", String::from_utf8_lossy(&body))
@@ -68,8 +70,7 @@ fn respond(mut stream: TcpStream, routes: &Routes, requests: &Mutex<Vec<String>>
     };
     let _ = write!(
         stream,
-        "HTTP/1.1 {status} Test\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
+        "HTTP/1.1 {status} Test\r\n{location}Content-Length: {content_length}\r\nConnection: close\r\n\r\n"
     );
     let _ = stream.write_all(&body);
 }
@@ -153,11 +154,21 @@ impl FakeRegistry {
     /// Overrides what the server answers for a crate file. The index stays as it is.
     /// For a 3xx status, `body` is also the target of the redirect.
     pub fn respond_with(&self, name: &str, version: &str, status: u16, body: &[u8]) {
+        self.server.routes.lock().unwrap().insert(
+            download_path(name, version),
+            (status, body.to_vec(), body.len()),
+        );
+    }
+
+    /// Lets the server close the connection after half of the crate file.
+    pub fn interrupt_download(&self, name: &str, version: &str) {
+        let body = crate_bytes(name, version);
+        let half = body[..body.len() / 2].to_vec();
         self.server
             .routes
             .lock()
             .unwrap()
-            .insert(download_path(name, version), (status, body.to_vec()));
+            .insert(download_path(name, version), (200, half, body.len()));
     }
 
     /// How many times a crate file was requested.
@@ -233,7 +244,11 @@ impl FakeRegistry {
         // crates-index fetches the branch "master", whatever git's default branch is.
         git(&index, &["symbolic-ref", "HEAD", "refs/heads/master"]);
         git(&index, &["add", "--all"]);
-        git(&index, &["commit", "--quiet", "--message", "index"]);
+        // A second run in the same test may have no changes to commit.
+        git(
+            &index,
+            &["commit", "--quiet", "--allow-empty", "--message", "index"],
+        );
 
         let config_dir = self.root.join(".cargo");
         fs::create_dir_all(&config_dir).unwrap();
