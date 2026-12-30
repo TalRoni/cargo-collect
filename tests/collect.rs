@@ -213,7 +213,7 @@ fn replaces_a_longer_partial_file_from_an_earlier_run() {
     registry.publish("alpha", "1.0.0", &[]);
     fs::create_dir_all(registry.output_dir()).unwrap();
     let stale = vec![b'x'; 1000];
-    // The program currently writes to the name with two dots.
+    // Earlier versions of the program wrote to the name with two dots.
     for name in ["alpha-1.0.0..part", "alpha-1.0.0.part"] {
         fs::write(registry.output_dir().join(name), &stale).unwrap();
     }
@@ -301,4 +301,107 @@ fn downloads_a_shared_dependency_once() {
         ]
     );
     assert_eq!(registry.download_count("shared", "1.2.0"), 1);
+}
+
+/// A version whose pre-release and build parts contain dots, to check that names keep all of it.
+const LONG_VERSION: &str = "1.0.0-beta.1+build.5";
+
+/// Creates a registry with one crate, `alpha`, and leftovers of an earlier run with old names.
+fn registry_with_old_leftovers(test_name: &str) -> FakeRegistry {
+    let mut registry = FakeRegistry::new(test_name);
+    registry.publish("alpha", LONG_VERSION, &[]);
+    fs::create_dir_all(registry.output_dir()).unwrap();
+    for name in ["part", "notfound", "badsha256"] {
+        let old_name = format!("alpha-{LONG_VERSION}..{name}");
+        fs::write(registry.output_dir().join(old_name), b"old").unwrap();
+    }
+    registry
+}
+
+#[test]
+fn names_the_notfound_file_after_the_full_version_and_removes_the_part_file() {
+    for status in [403, 404] {
+        let registry = registry_with_old_leftovers(&format!("notfound_name_{status}"));
+        registry.respond_with("alpha", LONG_VERSION, status, b"missing");
+
+        assert_failure(&registry.run(&["--crate-name", "alpha"]));
+
+        assert!(registry
+            .output_files("")
+            .contains(&format!("alpha-{LONG_VERSION}.notfound")));
+        assert!(registry.output_files("part").is_empty());
+    }
+}
+
+#[test]
+fn names_the_badsha256_file_after_the_full_version_and_removes_the_part_file() {
+    let registry = registry_with_old_leftovers("badsha256_name");
+    registry.respond_with("alpha", LONG_VERSION, 200, b"tampered");
+
+    assert_failure(&registry.run(&["--crate-name", "alpha"]));
+
+    assert!(registry
+        .output_files("")
+        .contains(&format!("alpha-{LONG_VERSION}.badsha256")));
+    assert!(registry.output_files("part").is_empty());
+}
+
+#[test]
+fn leaves_no_file_after_another_unsuccessful_status() {
+    let mut registry = FakeRegistry::new("no_part_after_500");
+    registry.publish("alpha", "1.0.0", &[]);
+    registry.respond_with("alpha", "1.0.0", 500, b"server error");
+
+    assert_failure(&registry.run(&["--crate-name", "alpha"]));
+
+    assert!(registry.output_files("").is_empty());
+}
+
+#[test]
+fn leaves_no_file_after_an_interrupted_download() {
+    let mut registry = FakeRegistry::new("interrupted");
+    registry.publish("alpha", "1.0.0", &[]);
+    registry.interrupt_download("alpha", "1.0.0");
+
+    let stderr = assert_failure(&registry.run(&["--crate-name", "alpha"]));
+
+    assert!(!stderr.contains("Mismatched Hash"), "stderr: {stderr}");
+    assert_eq!(registry.download_count("alpha", "1.0.0"), 1);
+    assert!(registry.output_files("").is_empty());
+}
+
+#[test]
+fn a_successful_download_removes_the_leftovers_of_earlier_runs() {
+    let registry = registry_with_old_leftovers("cleanup_after_success");
+    let crate_file = format!("alpha-{LONG_VERSION}.crate");
+    // Files of other versions and crates, which must stay.
+    let mut expected = vec![crate_file];
+    for name in ["alpha-1.0.0", "alpha-1.0.0-beta.1", "alpha-extra-1.0.0"] {
+        for suffix in [".part", ".notfound", ".badsha256", "..notfound"] {
+            let file = format!("{name}{suffix}");
+            fs::write(registry.output_dir().join(&file), b"other").unwrap();
+            expected.push(file);
+        }
+    }
+    expected.sort();
+
+    // Two failed runs leave both markers with the current names.
+    registry.respond_with("alpha", LONG_VERSION, 404, b"missing");
+    assert_failure(&registry.run(&["--crate-name", "alpha"]));
+    registry.respond_with("alpha", LONG_VERSION, 200, b"tampered");
+    assert_failure(&registry.run(&["--crate-name", "alpha"]));
+    for marker in ["notfound", "badsha256"] {
+        let file = format!("alpha-{LONG_VERSION}.{marker}");
+        assert!(registry.output_files("").contains(&file), "no {file}");
+    }
+
+    registry.respond_with(
+        "alpha",
+        LONG_VERSION,
+        200,
+        &crate_bytes("alpha", LONG_VERSION),
+    );
+    assert_success(&registry.run(&["--crate-name", "alpha"]));
+
+    assert_eq!(registry.output_files(""), expected);
 }

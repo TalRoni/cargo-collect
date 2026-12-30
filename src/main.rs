@@ -10,7 +10,7 @@ use semver::{Version as SemVersion, VersionReq};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use tokio::fs::create_dir_all;
 use tracing::subscriber::set_global_default as set_global_subscriber;
@@ -49,10 +49,17 @@ impl Package {
     }
 }
 
-fn append_to_path(path: &Path, suffix: &str) -> PathBuf {
-    let mut path = path.to_path_buf();
-    path.set_extension(suffix);
-    path
+/// Removes the `.part`, `.notfound` or `.badsha256` file of a crate, if there is one.
+fn remove_leftover(crate_path: &Path, extension: &str) {
+    // Earlier versions wrote two dots before the extension.
+    for extension in [extension.to_owned(), format!(".{extension}")] {
+        let path = crate_path.with_extension(extension);
+        if let Err(err) = std::fs::remove_file(&path) {
+            if err.kind() != ErrorKind::NotFound {
+                warn!("Can't remove {}: {err}", path.display());
+            }
+        }
+    }
 }
 
 pub fn move_if_exists(from: &Path, to: &Path) -> Result<()> {
@@ -62,7 +69,26 @@ pub fn move_if_exists(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Downloads a crate file and removes the files that no longer apply: after a failure the `.part`
+/// file, after a success also the `.notfound` and `.badsha256` files of earlier runs.
 async fn download_crate(
+    client: &Client,
+    url: &str,
+    path: &Path,
+    hash: &[u8],
+    user_agent: &HeaderValue,
+    pb: &ProgressBar,
+) -> Result<()> {
+    let result = download_to_path(client, url, path, hash, user_agent, pb).await;
+    remove_leftover(path, "part");
+    if result.is_ok() {
+        remove_leftover(path, "notfound");
+        remove_leftover(path, "badsha256");
+    }
+    result
+}
+
+async fn download_to_path(
     client: &Client,
     url: &str,
     path: &Path,
@@ -80,7 +106,7 @@ async fn download_crate(
         .send()
         .await?;
     create_dir_all(path.parent().unwrap()).await?;
-    let part_path = append_to_path(path, ".part");
+    let part_path = path.with_extension("part");
 
     let mut hasher = Sha256::new();
     {
@@ -91,7 +117,7 @@ async fn download_crate(
             .open(&part_path)?;
         let status = http_res.status();
         if status == 403 || status == 404 {
-            let forbidden_path = append_to_path(path, ".notfound");
+            let forbidden_path = path.with_extension("notfound");
             let text = http_res.text().await?;
             std::fs::write(
                 forbidden_path,
@@ -120,7 +146,7 @@ async fn download_crate(
         move_if_exists(&part_path, path)?;
         Ok(())
     } else {
-        let badsha_path = append_to_path(path, ".badsha256");
+        let badsha_path = path.with_extension("badsha256");
         std::fs::write(badsha_path, f_hash)?;
         Err(anyhow!(
             "Mismatched Hash: expected: {:x?} actual: {:x}",

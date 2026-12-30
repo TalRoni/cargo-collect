@@ -33,7 +33,10 @@ Without `--output`, the files go to a folder named `deps`. To choose the version
 $ cargo collect -n foo -v '^1.0' --output /path/to/output/folder
 ```
 If a crate cannot be downloaded, the other downloads still finish. At the end, the command lists every
-failed crate with the cause and exits with a non-zero code.
+failed crate with the cause and exits with a non-zero code. In the output folder,
+`<name>-<version>.notfound` marks a crate that the server refused with status 403 or 404, and
+`<name>-<version>.badsha256` marks one with a wrong checksum. A later successful download of the same
+version removes these files.
 
 For more detailed usage instructions, run `cargo collect --help`.
 
